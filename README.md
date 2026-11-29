@@ -9,6 +9,8 @@ machine to find the fastest ones. You get an OpenAI-compatible server at `http:/
 
 The Ollama directory is only ever read. Nothing is copied, moved or modified there.
 
+![model optimization](docs/img/logo.jpg)
+
 ## Requirements
 
 - Python 3.12 or newer and [`uv`](https://docs.astral.sh/uv/).
@@ -46,7 +48,9 @@ The first run, in order:
 5. Starts `llama-server` in the foreground. Ctrl-C stops it.
 
 Later runs reuse the saved configuration. If the model has a saved profile (see `optimize`) its settings are
-used, otherwise a heuristic seed is. Use `serve --dry-run` to see the exact command without running it.
+used, otherwise a heuristic seed is. Use `serve --dry-run` to see the exact command without running it.´
+
+![model optimization](docs/img/img001.png)
 
 ## Commands
 
