@@ -7,11 +7,17 @@ processes (matched by exact executable name) and the server recorded in our pid 
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Sequence
 
 import psutil
 
-__all__ = ["OLLAMA_PROCESS_NAMES", "find_ollama_processes", "stop_processes"]
+from ollama2cpp import constants, optimizer, server, ui
+from ollama2cpp.commands import find_server, peek_config, pick_device, server_endpoint
+from ollama2cpp.config import Config
+from ollama2cpp.hardware import Device
+
+__all__ = ["OLLAMA_PROCESS_NAMES", "find_ollama_processes", "run_free", "stop_processes"]
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +26,9 @@ OLLAMA_PROCESS_NAMES = frozenset(
 )
 _TRAY_PREFIX = "ollama app"  # the Windows tray app restarts the server, so it must be stopped first
 KILL_GRACE = 3.0
+FREE_WAIT_S = 10.0  # how long to wait for the driver to hand the VRAM back
+FREE_POLL_S = 0.5
+HOLD_TOLERANCE_MIB = 1024  # other processes may hold this much VRAM (a desktop session) without a warning
 
 
 def find_ollama_processes() -> list[psutil.Process]:
@@ -72,3 +81,81 @@ def stop_processes(procs: Sequence[psutil.Process], timeout: float = 10.0) -> li
             survivors.append(process)
     _gone, alive = psutil.wait_procs([p for p in alive if p not in survivors], timeout=KILL_GRACE)
     return [*survivors, *alive]
+
+
+# --- run -----------------------------------------------------------------------------------------------------------
+
+
+def _settled_device(cfg: Config | None) -> Device | None:
+    """Read the device until its free memory stops changing (or ``FREE_WAIT_S`` passes); None when there is no GPU."""
+    deadline = time.monotonic() + FREE_WAIT_S
+    previous: Device | None = None
+    while True:
+        device = pick_device(cfg, find_server(cfg))
+        if device is None or (previous is not None and device.free_mib == previous.free_mib):
+            return device
+        if time.monotonic() >= deadline:
+            return device
+        previous = device
+        time.sleep(FREE_POLL_S)
+
+
+def _show_vram(before: Device | None, after: Device | None) -> None:
+    """Print free VRAM before and after, and warn when other processes still hold a lot of it."""
+    if before is None or after is None:
+        ui.show_notice("info", "No GPU detected; nothing to measure.")
+        return
+    freed = f"{before.free_mib} -> {after.free_mib}" if before.free_mib != after.free_mib else str(after.free_mib)
+    ui.show_notice("info", f"VRAM free: {freed} MiB of {after.total_mib} MiB ({after.name}).")
+    held = after.total_mib - after.free_mib
+    if held > HOLD_TOLERANCE_MIB:
+        ui.show_notice(
+            "warn",
+            f"{held} MiB of VRAM is still in use by other processes (not Ollama or ollama2cpp); they were left alone.",
+        )
+
+
+def _describe(process: psutil.Process) -> str:
+    try:
+        return f"{process.name()} ({process.pid})"
+    except psutil.Error:
+        return f"pid {process.pid}"
+
+
+def run_free(*, assume_yes: bool = False) -> int:
+    """Unload Ollama's models, stop Ollama and our own server, and report the VRAM that came back.
+
+    Declining the question leaves Ollama running; our own server is stopped regardless. Processes that are not
+    Ollama's or ours are never touched.
+
+    Args:
+        assume_yes: Do not ask before stopping Ollama.
+
+    Returns:
+        int: 0 on success or when there was nothing to stop, 1 when an Ollama process could not be stopped.
+    """
+    cfg, _state = peek_config()
+    before = pick_device(cfg, find_server(cfg))
+    procs = find_ollama_processes()
+    ours = server.describe_running(*server_endpoint(cfg), constants.home())[0] == "ours"
+    if not procs and not ours:
+        ui.show_notice("info", "Nothing to stop: Ollama and the ollama2cpp server are not running.")
+        _show_vram(before, before)
+        return 0
+    survivors: list[psutil.Process] = []
+    if procs:
+        if ui.confirm(f"Stop Ollama ({len(procs)} processes)?", assume_yes=assume_yes, default=False):
+            optimizer.unload_ollama()  # False only means Ollama is unreachable; its processes are stopped anyway
+            survivors = stop_processes(procs)
+            if not survivors:
+                ui.show_notice("ok", "Stopped Ollama.")
+        else:
+            ui.show_notice("info", "Left Ollama running.")
+    if ours:
+        server.stop(constants.home())
+        ui.show_notice("ok", "Stopped the ollama2cpp server.")
+    if survivors:
+        names = ", ".join(_describe(p) for p in survivors)
+        ui.show_notice("warn", f"Could not stop: {names}. Close them yourself.")
+    _show_vram(before, _settled_device(cfg))
+    return 1 if survivors else 0
