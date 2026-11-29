@@ -60,6 +60,7 @@ Global options (before the command): `-v/--verbose`, `-m/--model NAME` (also rea
 | `info MODEL` | GGUF details, layers, VRAM need and saved profiles of a model. | |
 | `status` | Server state, config path, GPU memory, default model's profile. | |
 | `stop` | Stop the server that ollama2cpp started. | |
+| `free` | Unload Ollama's models, stop Ollama and the ollama2cpp server, and show the VRAM freed. Other GPU users are never touched. | `-y/--yes` |
 | `doctor` | Check llama.cpp, Ollama, GPU, free VRAM and config, with fix hints. | |
 | `update` | Upgrade llama.cpp with winget. | |
 | `config` | Show the configuration and its path. | `--set KEY=VALUE` (repeatable), `--reset`, `-y/--yes` |
@@ -73,6 +74,7 @@ uv run ollama2cpp serve --model gemma4:12b --ctx 16384 --port 9000
 uv run ollama2cpp serve --detach              # return once the server is ready
 uv run ollama2cpp serve -- --threads 8        # extra llama-server arguments
 uv run ollama2cpp stop
+uv run ollama2cpp free              # stop Ollama and our server, free their VRAM
 ```
 
 Settable config keys: `host`, `port`, `device`, `ollama_path`, `default_model`, `llama_server`.
