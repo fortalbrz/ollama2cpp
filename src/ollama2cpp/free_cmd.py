@@ -72,6 +72,7 @@ def stop_processes(procs: Sequence[psutil.Process], timeout: float = 10.0) -> li
             continue
         pending.append(process)
     _gone, alive = psutil.wait_procs(pending, timeout=timeout)
+    killed: list[psutil.Process] = []
     for process in alive:
         try:
             process.kill()
@@ -79,8 +80,10 @@ def stop_processes(procs: Sequence[psutil.Process], timeout: float = 10.0) -> li
             continue
         except psutil.AccessDenied:
             survivors.append(process)
-    _gone, alive = psutil.wait_procs([p for p in alive if p not in survivors], timeout=KILL_GRACE)
-    return [*survivors, *alive]
+            continue
+        killed.append(process)
+    _gone, still_alive = psutil.wait_procs(killed, timeout=KILL_GRACE)
+    return [*survivors, *still_alive]
 
 
 # --- run -----------------------------------------------------------------------------------------------------------
@@ -92,7 +95,7 @@ def _settled_device(cfg: Config | None) -> Device | None:
     previous: Device | None = None
     while True:
         device = pick_device(cfg, find_server(cfg))
-        if device is None or (previous is not None and device.free_mib == previous.free_mib):
+        if device is None or device.free_mib <= 0 or (previous is not None and device.free_mib == previous.free_mib):
             return device
         if time.monotonic() >= deadline:
             return device
@@ -100,15 +103,28 @@ def _settled_device(cfg: Config | None) -> Device | None:
         time.sleep(FREE_POLL_S)
 
 
-def _show_vram(before: Device | None, after: Device | None) -> None:
-    """Print free VRAM before and after, and warn when other processes still hold a lot of it."""
+def _show_vram(before: Device | None, after: Device | None, *, ollama_running: bool = False) -> None:
+    """Print free VRAM before and after, and say who still holds a lot of it.
+
+    Args:
+        before: The device before anything was stopped.
+        after: The device once the memory settled.
+        ollama_running: Ollama is still running (declined or could not be stopped), so it is the likely holder.
+    """
     if before is None or after is None:
         ui.show_notice("info", "No GPU detected; nothing to measure.")
+        return
+    if before.free_mib <= 0 or after.free_mib <= 0:  # 0 means the backend does not report free memory
+        ui.show_notice("info", f"Free VRAM is unknown (the backend does not report it); {after.total_mib} MiB total.")
         return
     freed = f"{before.free_mib} -> {after.free_mib}" if before.free_mib != after.free_mib else str(after.free_mib)
     ui.show_notice("info", f"VRAM free: {freed} MiB of {after.total_mib} MiB ({after.name}).")
     held = after.total_mib - after.free_mib
-    if held > HOLD_TOLERANCE_MIB:
+    if held <= HOLD_TOLERANCE_MIB:
+        return
+    if ollama_running:
+        ui.show_notice("info", f"{held} MiB of VRAM is still in use; Ollama is still running.")
+    else:
         ui.show_notice(
             "warn",
             f"{held} MiB of VRAM is still in use by other processes (not Ollama or ollama2cpp); they were left alone.",
@@ -143,6 +159,7 @@ def run_free(*, assume_yes: bool = False) -> int:
         _show_vram(before, before)
         return 0
     survivors: list[psutil.Process] = []
+    ollama_left = False
     if procs:
         if ui.confirm(f"Stop Ollama ({len(procs)} processes)?", assume_yes=assume_yes, default=False):
             optimizer.unload_ollama()  # False only means Ollama is unreachable; its processes are stopped anyway
@@ -150,6 +167,7 @@ def run_free(*, assume_yes: bool = False) -> int:
             if not survivors:
                 ui.show_notice("ok", "Stopped Ollama.")
         else:
+            ollama_left = True
             ui.show_notice("info", "Left Ollama running.")
     if ours:
         server.stop(constants.home())
@@ -157,5 +175,5 @@ def run_free(*, assume_yes: bool = False) -> int:
     if survivors:
         names = ", ".join(_describe(p) for p in survivors)
         ui.show_notice("warn", f"Could not stop: {names}. Close them yourself.")
-    _show_vram(before, _settled_device(cfg))
+    _show_vram(before, _settled_device(cfg), ollama_running=ollama_left or bool(survivors))
     return 1 if survivors else 0

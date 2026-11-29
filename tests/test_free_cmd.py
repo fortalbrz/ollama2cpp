@@ -18,16 +18,33 @@ STOP_TIMEOUT = 5.0
 
 
 class StubProcess:
-    """A stand-in for ``psutil.Process`` that records ``terminate`` calls."""
+    """A stand-in for ``psutil.Process``.
+
+    ``stubborn`` keeps ``wait`` timing out until ``kill`` is called; ``term_error`` / ``kill_error`` make the
+    matching call raise.
+    """
 
     def __init__(
-        self, name: str, pid: int = 1, *, log: list[str] | None = None, deny: bool = False, gone: bool = False
+        self,
+        name: str,
+        pid: int = 1,
+        *,
+        log: list[str] | None = None,
+        deny: bool = False,
+        gone: bool = False,
+        stubborn: bool = False,
+        term_error: Exception | None = None,
+        kill_error: Exception | None = None,
     ) -> None:
         self._name = name
         self.pid = pid
         self.log = log if log is not None else []
         self.deny = deny
         self.gone = gone
+        self.stubborn = stubborn
+        self.killed = False
+        self.term_error = term_error
+        self.kill_error = kill_error
         self.info = {"name": name}
 
     def name(self) -> str:
@@ -38,13 +55,19 @@ class StubProcess:
     def terminate(self) -> None:
         if self.deny:
             raise psutil.AccessDenied(self.pid)
+        if self.term_error is not None:
+            raise self.term_error
         self.log.append(self._name)
 
     def kill(self) -> None:
-        self.terminate()
+        if self.kill_error is not None:
+            raise self.kill_error
+        self.killed = True
+        self.log.append(f"kill:{self._name}")
 
     def wait(self, timeout: float | None = None) -> int:
-        del timeout
+        if self.stubborn and not self.killed:
+            raise psutil.TimeoutExpired(timeout or 0)
         return 0
 
 
@@ -84,6 +107,24 @@ def test_stop_processes_terminates_in_given_order() -> None:
     stubs: list[Any] = [StubProcess(n, i, log=log) for i, n in enumerate(["ollama app.exe", "ollama.exe", "ollama"])]
     free_cmd.stop_processes(stubs, timeout=0.01)
     assert log[:3] == ["ollama app.exe", "ollama.exe", "ollama"]
+
+
+def test_stop_processes_kills_what_ignores_terminate() -> None:
+    log: list[str] = []
+    stubborn = StubProcess("ollama.exe", 7, log=log, stubborn=True)
+    assert free_cmd.stop_processes([stubborn], timeout=0.01) == []  # type: ignore[list-item]
+    assert log == ["ollama.exe", "kill:ollama.exe"]
+
+
+def test_stop_processes_reports_kill_access_denied_once() -> None:
+    stuck = StubProcess("ollama.exe", 7, stubborn=True, kill_error=psutil.AccessDenied(7))
+    assert free_cmd.stop_processes([stuck], timeout=0.01) == [stuck]  # type: ignore[list-item]
+
+
+def test_stop_processes_treats_vanished_as_stopped() -> None:
+    on_terminate = StubProcess("ollama.exe", 1, term_error=psutil.NoSuchProcess(1))
+    on_kill = StubProcess("ollama", 2, stubborn=True, kill_error=psutil.NoSuchProcess(2))
+    assert free_cmd.stop_processes([on_terminate, on_kill], timeout=0.01) == []  # type: ignore[list-item]
 
 
 # --- run_free ------------------------------------------------------------------------------------------------------
@@ -203,3 +244,31 @@ def test_no_gpu_prints_info(rig: Rig, capsys: pytest.CaptureFixture[str]) -> Non
     rig.devices = [None]
     assert free_cmd.run_free() == 0
     assert "No GPU detected" in capsys.readouterr().out
+
+
+def test_unknown_free_vram_is_not_reported_as_zero(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    rig.procs = [StubProcess("ollama.exe", 1)]
+    rig.devices = [_gpu(0), _gpu(0)]
+    assert free_cmd.run_free() == 0
+    out = capsys.readouterr().out
+    assert "Free VRAM is unknown" in out
+    assert "still in use" not in out
+
+
+def test_declined_stop_does_not_blame_other_processes(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    rig.procs = [StubProcess("ollama.exe", 1)]
+    rig.confirm = False
+    rig.devices = [_gpu(2000), _gpu(2000)]
+    assert free_cmd.run_free() == 0
+    out = capsys.readouterr().out
+    assert "other processes" not in out
+    assert "Ollama is still running" in out
+
+
+def test_survivor_does_not_blame_other_processes(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    stuck = StubProcess("ollama.exe", 42)
+    rig.procs = [stuck]
+    rig.survivors = [stuck]
+    rig.devices = [_gpu(2000), _gpu(2000)]
+    assert free_cmd.run_free() == 1
+    assert "other processes" not in capsys.readouterr().out
