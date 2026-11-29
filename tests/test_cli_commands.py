@@ -17,6 +17,7 @@ from ollama2cpp import (
     commands,
     config,
     constants,
+    free_cmd,
     gguf,
     hardware,
     llamacpp,
@@ -1422,3 +1423,33 @@ def test_status_reports_a_config_that_cannot_be_read_without_touching_it(
     assert result.exit_code == 0, result.output
     assert "unreadable or invalid" in result.output
     assert config.config_file().read_text(encoding="utf-8") == before
+
+
+# --- free ----------------------------------------------------------------------------------------------------------
+
+
+def test_free_nothing_running_exit_0(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(free_cmd, "find_ollama_processes", list)
+    result = rig.invoke("free")
+    assert result.exit_code == 0, result.output
+    assert "Nothing to stop" in result.output
+
+
+def test_free_passes_yes_flag(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[bool] = []
+
+    def fake(*, assume_yes: bool = False) -> int:
+        seen.append(assume_yes)
+        return 0
+
+    monkeypatch.setattr(free_cmd, "run_free", fake)
+    assert rig.invoke("free", "-y").exit_code == 0
+    assert seen == [True]
+
+
+def test_free_stops_our_server(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(free_cmd, "find_ollama_processes", list)
+    rig.running = ("ours", BIG)
+    result = rig.invoke("free")
+    assert result.exit_code == 0, result.output
+    assert rig.stops == [1]

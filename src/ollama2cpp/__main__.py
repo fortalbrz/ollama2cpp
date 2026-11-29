@@ -15,7 +15,7 @@ from typing import Annotated
 
 import typer
 
-from ollama2cpp import __version__, commands, optimize_cmd, ui, workflow
+from ollama2cpp import __version__, commands, free_cmd, optimize_cmd, ui, workflow
 from ollama2cpp.constants import ENV_OLLAMA_MODEL, EXIT_INTERRUPTED
 from ollama2cpp.llamacpp import LlamaCppError
 from ollama2cpp.ollama import ModelNotFoundError
@@ -166,6 +166,14 @@ def status() -> None:
 def stop() -> None:
     """Stop the server started by ollama2cpp (never touches other processes)."""
     _finish(commands.run_stop)
+
+
+@app.command()
+def free(
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before stopping Ollama.")] = False,
+) -> None:
+    """Stop Ollama and our llama-server and free the VRAM they hold (other processes are left alone)."""
+    _finish(lambda: free_cmd.run_free(assume_yes=yes))
 
 
 @app.command()
