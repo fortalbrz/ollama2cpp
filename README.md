@@ -21,6 +21,13 @@ The Ollama directory is only ever read. Nothing is copied, moved or modified the
 ## Install and run
 
 ```
+pip install ollama2cpp
+```
+
+From github repo:
+
+```
+git clone https://github.com/fortalbrz/ollama2cpp
 uv sync
 uv run ollama2cpp --help
 ```
