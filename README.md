@@ -189,3 +189,13 @@ only look at the default locations). Run them with `--no-cov`: they exercise a s
 ```
 uv run pytest -m live --no-cov
 ```
+
+## Autor
+
+- **[Jorge Albuquerque](mailto:quantamentalguy@gmail.com)**, Ph.D. [ [LinkedIn](https://www.linkedin.com/in/jorgealbuquerque) ] [ [X](https://x.com/quantamentalguy) ]
+- GitHub: [fortalbrz/ollama2cpp](https://github.com/fortalbrz/ollama2cpp)
+
+## License
+
+[`MIT`](LICENSE)
+ 
